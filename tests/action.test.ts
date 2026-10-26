@@ -65,6 +65,44 @@ describe('lakera-api-key input', () => {
     expect(findings.some(f => f.message.includes('Lakera Guard detected: prompt_injection'))).toBe(true);
   });
 
+  const v2Response = (breakdown: unknown[]) =>
+    new Response(JSON.stringify({ flagged: true, breakdown }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  it('reads the v2 breakdown list by detector_type', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => v2Response([
+      { detector_type: 'prompt_attack', detected: true, result: 'l1_confident' },
+      { detector_type: 'moderated_content/hate', detected: false },
+    ])));
+
+    const findings = await securityRule(createActionRules({ lakeraApiKey: 'test-key' })).check(
+      skillContext(SKILL),
+    );
+
+    const lakera = findings.filter(f => f.message.includes('Lakera Guard'));
+    expect(lakera.map(f => f.message)).toEqual([expect.stringContaining('Lakera Guard detected: prompt_attack')]);
+    expect(lakera[0].severity).toBe('error');
+  });
+
+  it('does not report non-attack detectors as prompt injection errors', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => v2Response([
+      { detector_type: 'prompt_attack', detected: false },
+      { detector_type: 'unknown_links', detected: true },
+      { detector_type: 'pii/email', detected: true },
+    ])));
+
+    const findings = await securityRule(createActionRules({ lakeraApiKey: 'test-key' })).check(
+      skillContext(SKILL),
+    );
+
+    const lakera = findings.filter(f => f.message.includes('Lakera Guard'));
+    expect(lakera).toHaveLength(2);
+    expect(lakera.every(f => f.severity !== 'error')).toBe(true);
+    expect(lakera.some(f => /Lakera Guard detected: \d/.test(f.message))).toBe(false);
+  });
+
   it('does not call Lakera Guard without a key', async () => {
     const fetchMock = vi.fn(async () => flaggedResponse());
     vi.stubGlobal('fetch', fetchMock);

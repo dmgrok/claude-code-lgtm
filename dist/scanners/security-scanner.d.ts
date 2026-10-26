@@ -113,32 +113,24 @@ export declare class FallbackSecretDetector implements SecretDetector {
     detect(content: string, _filePath?: string): Promise<SecurityFinding[]>;
     private looksLikePlaceholder;
 }
+export interface LakeraGuardBreakdownItem {
+    detector_type?: string;
+    detector_id?: string;
+    detected?: boolean;
+    result?: string;
+}
 export interface LakeraGuardResult {
     flagged: boolean;
-    breakdown?: {
-        prompt_injection?: {
-            detected: boolean;
-        };
-        jailbreak?: {
-            detected: boolean;
-        };
-        unknown_links?: {
-            detected: boolean;
-        };
-        relevant_language?: {
-            detected: boolean;
-        };
-        pii?: {
-            detected: boolean;
-        };
-        [key: string]: {
-            detected: boolean;
-        } | undefined;
-    };
+    /** v2 returns a list of detector results; older responses used a mapping. */
+    breakdown?: LakeraGuardBreakdownItem[] | Record<string, {
+        detected: boolean;
+    } | undefined>;
     metadata?: {
         request_uuid: string;
     };
 }
+/** Detector types (v2 `detector_type`) that detected something. */
+export declare function lakeraDetections(result: LakeraGuardResult): string[];
 /**
  * Lakera Guard API client for professional prompt injection detection
  * @see https://docs.lakera.ai/docs/api

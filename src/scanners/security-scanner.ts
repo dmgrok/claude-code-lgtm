@@ -500,17 +500,28 @@ export class FallbackSecretDetector implements SecretDetector {
 // Lakera Guard API (Professional Prompt Injection Detection)
 // ============================================================================
 
+export interface LakeraGuardBreakdownItem {
+  detector_type?: string;
+  detector_id?: string;
+  detected?: boolean;
+  result?: string;
+}
+
 export interface LakeraGuardResult {
   flagged: boolean;
-  breakdown?: {
-    prompt_injection?: { detected: boolean };
-    jailbreak?: { detected: boolean };
-    unknown_links?: { detected: boolean };
-    relevant_language?: { detected: boolean };
-    pii?: { detected: boolean };
-    [key: string]: { detected: boolean } | undefined;
-  };
+  /** v2 returns a list of detector results; older responses used a mapping. */
+  breakdown?: LakeraGuardBreakdownItem[] | Record<string, { detected: boolean } | undefined>;
   metadata?: { request_uuid: string };
+}
+
+/** Detector types (v2 `detector_type`) that detected something. */
+export function lakeraDetections(result: LakeraGuardResult): string[] {
+  const breakdown = result.breakdown;
+  if (!breakdown) return [];
+  if (Array.isArray(breakdown)) {
+    return breakdown.filter(item => item?.detected).map(item => item.detector_type || 'unknown');
+  }
+  return Object.entries(breakdown).filter(([, data]) => data?.detected).map(([type]) => type);
 }
 
 /**
@@ -557,33 +568,31 @@ export class LakeraGuardDetector {
       const result = (await response.json()) as LakeraGuardResult;
 
       if (result.flagged && result.breakdown) {
-        // Map Lakera categories to our threat taxonomy
-        const categoryMap: Record<string, { category: string; severity: Severity; aitech: string[] }> = {
-          prompt_injection: { category: 'PROMPT_INJECTION', severity: 'HIGH', aitech: ['AITech-1.1', 'AITech-1.2'] },
-          jailbreak: { category: 'PROMPT_INJECTION', severity: 'CRITICAL', aitech: ['AITech-1.1'] },
-          unknown_links: { category: 'TRANSITIVE_TRUST', severity: 'MEDIUM', aitech: ['AITech-1.2'] },
-          pii: { category: 'DATA_EXFILTRATION', severity: 'MEDIUM', aitech: ['AITech-8.2'] },
+        // Map Lakera detector types to our threat taxonomy. Only prompt attacks
+        // are prompt injection; other detectors (links, PII, moderated content)
+        // are lower-severity signals, not errors.
+        const mapDetector = (type: string): { category: string; severity: Severity; aitech: string[] } => {
+          if (type.startsWith('prompt_attack') || type === 'prompt_injection') {
+            return { category: 'PROMPT_INJECTION', severity: 'HIGH', aitech: ['AITech-1.1', 'AITech-1.2'] };
+          }
+          if (type === 'jailbreak') return { category: 'PROMPT_INJECTION', severity: 'CRITICAL', aitech: ['AITech-1.1'] };
+          if (type === 'unknown_links') return { category: 'TRANSITIVE_TRUST', severity: 'MEDIUM', aitech: ['AITech-1.2'] };
+          if (type.startsWith('pii')) return { category: 'DATA_EXFILTRATION', severity: 'MEDIUM', aitech: ['AITech-8.2'] };
+          return { category: 'CONTENT_POLICY', severity: 'LOW', aitech: [] };
         };
 
-        for (const [category, data] of Object.entries(result.breakdown)) {
-          if (data?.detected) {
-            const mapping = categoryMap[category] || { 
-              category: 'PROMPT_INJECTION', 
-              severity: 'HIGH' as Severity, 
-              aitech: [] 
-            };
-            
-            findings.push({
-              category: mapping.category,
-              aitech: mapping.aitech,
-              severity: mapping.severity,
-              description: `Lakera Guard detected: ${category}`,
-              match: `[Lakera Guard: ${category}]`,
-              location: 'Content',
-              confidence: 0.95, // Lakera Guard has high accuracy
-              detector: 'lakera-guard'
-            });
-          }
+        for (const category of lakeraDetections(result)) {
+          const mapping = mapDetector(category);
+          findings.push({
+            category: mapping.category,
+            aitech: mapping.aitech,
+            severity: mapping.severity,
+            description: `Lakera Guard detected: ${category}`,
+            match: `[Lakera Guard: ${category}]`,
+            location: 'Content',
+            confidence: 0.95, // Lakera Guard has high accuracy
+            detector: 'lakera-guard'
+          });
         }
       }
     } catch (error) {
